@@ -1,0 +1,11 @@
+method,1200.0,2400.0
+CA-Rainbow-D3QN (v4 strategy switch),23.39,70.48
+Joint-PI (BO baseline),19.85,72.74
+Joint-PI/cost (cost-aware BO),44.23,72.88
+Joint-UCB,20.24,33.81
+RL-Acq PPO (proposed),51.21,70.85
+Random,0.0,0.0
+Random strategy switch,14.36,40.72
+"UCB, UG-weighted",20.09,45.79
+"UCB, UV-weighted",19.07,36.32
+Uncertainty sampling,3.14,6.45

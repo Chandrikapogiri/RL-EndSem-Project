@@ -1,0 +1,9 @@
+[d3qn_per] ep 0 R=61 recall=0.381 eps=1.00 loss=None t=1s
+[d3qn_per] ep 20 R=48 recall=0.300 eps=0.94 loss=None t=25s
+C:\RL_END_SEM_PROJECT\H2_RL_Project\casa\agent.py:97: UserWarning: Converting a tensor with requires_grad=True to a scalar may lead to unexpected behavior.
+Consider using tensor.detach() first. (Triggered internally at C:\actions-runner\_work\pytorch\pytorch\torch\csrc\autograd\generated\python_variable_methods.cpp:821.)
+  self.steps += 1; self.losses.append(float(loss))
+[d3qn_per] ep 40 R=62 recall=0.388 eps=0.89 loss=1.5609711503982544 t=53s
+[d3qn_per] ep 60 R=51 recall=0.319 eps=0.83 loss=2.2593218100070955 t=83s
+[d3qn_per] ep 80 R=59 recall=0.369 eps=0.78 loss=1.710814070701599 t=117s
+[d3qn_per] ep 100 R=63 recall=0.394 eps=0.72 loss=1.5219466698169708 t=152s

@@ -1,0 +1,21 @@
+method,budget_min,recall_mean,recall_std,precision,hits_per_cpu_h,n_evals
+RL-Acq PPO (proposed),20,45.49,13.93,8.93,38.26,144.6
+"UCB, UG-weighted",20,41.35,9.82,8.65,34.95,135.7
+Joint-PI (BO baseline),20,40.66,11.5,8.98,34.68,128.55
+Joint-PI/cost (cost-aware BO),20,36.82,14.48,8.11,29.19,123.7
+CA-Rainbow-D3QN (v4 strategy switch),20,35.54,16.53,7.52,29.87,134.0
+Random strategy switch,20,33.16,9.89,7.13,26.85,130.0
+Joint-UCB,20,29.15,9.39,6.28,24.19,129.65
+"UCB, UV-weighted",20,21.01,12.32,4.69,17.44,123.2
+Uncertainty sampling,20,2.44,3.47,0.5,2.09,139.55
+Random,20,2.14,2.77,0.52,1.73,153.15
+RL-Acq PPO (proposed),40,77.51,12.12,8.07,30.52,273.1
+"UCB, UG-weighted",40,72.62,10.15,8.05,28.95,258.3
+Joint-PI (BO baseline),40,72.44,12.8,8.17,28.98,251.35
+Joint-PI/cost (cost-aware BO),40,67.24,24.8,8.11,26.19,225.7
+CA-Rainbow-D3QN (v4 strategy switch),40,65.68,11.73,7.36,26.47,252.85
+Joint-UCB,40,63.89,11.35,6.99,26.47,257.2
+Random strategy switch,40,58.99,14.84,6.56,23.44,251.4
+"UCB, UV-weighted",40,49.93,11.77,5.82,20.77,241.05
+Uncertainty sampling,40,3.81,3.74,0.42,1.43,277.9
+Random,40,3.56,3.63,0.41,1.42,297.7

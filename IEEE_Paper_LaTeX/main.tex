@@ -1,0 +1,390 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{algorithm}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\graphicspath{{figures/}}
+
+\begin{document}
+
+\title{Beyond Strategy Switching: Learning Acquisition Functions with PPO for Cost-Aware Hydrogen-Storage MOF Discovery}
+
+\author{
+\IEEEauthorblockN{Chandrika Pogiri}
+\IEEEauthorblockA{\textit{M.Tech (Data Science)} \\
+\textit{Amrita School of Artificial Intelligence}\\
+Amrita Vishwa Vidyapeetham\\
+Bengaluru, India}
+\and
+\IEEEauthorblockN{Suveetha Thirunavukkarasu}
+\IEEEauthorblockA{\textit{M.Tech (Data Science)} \\
+\textit{Amrita School of Artificial Intelligence}\\
+Amrita Vishwa Vidyapeetham\\
+Bengaluru, India}
+\and
+\IEEEauthorblockN{Bharath K P}
+\IEEEauthorblockA{\textit{Faculty Guide} \\
+\textit{Amrita School of Artificial Intelligence}\\
+Amrita Vishwa Vidyapeetham\\
+Bengaluru, India}
+}
+
+\maketitle
+
+\begin{abstract}
+Finding metal-organic frameworks (MOFs) that store hydrogen well both per unit mass and per unit volume requires expensive molecular simulation whose cost varies by four orders of magnitude between frameworks. We cast this search as a sequential decision problem under a fixed CPU-time budget on 65,271 MOFs with simulated gravimetric uptake, volumetric uptake and real simulation runtime, where only 196 MOFs (0.3\%) lie in the top 10\% for both targets. Using a hidden-label oracle and disjoint train/validation/test splits, we first show that a Rainbow-style Dueling Double DQN that switches between six acquisition strategies does not beat the joint probability-of-improvement (Joint-PI) baseline, and that even a label-aware oracle switcher is bounded below it. We therefore propose RL-Acq, a learned acquisition function that scores each candidate as $\log P(\text{elite})$ plus a neural residual over uncertainty, cost and budget features, is initialised to Joint-PI, and is trained with Proximal Policy Optimisation using a group-relative baseline and Plackett-Luce batch sampling. Over 20 held-out test seeds RL-Acq attains the highest mean elite recall of ten methods (45.5\% at 20 CPU-minutes and 77.5\% at 40 CPU-minutes, versus 40.7\% and 72.4\% for Joint-PI) and the highest discovery rate. It significantly outperforms six of nine competitors at 40 minutes, while its margin over Joint-PI and UCB is consistent but not statistically significant.
+\end{abstract}
+
+\begin{IEEEkeywords}
+reinforcement learning, proximal policy optimization, Bayesian optimization, acquisition function, metal-organic frameworks, hydrogen storage, materials discovery
+\end{IEEEkeywords}
+
+\section{Introduction}
+Hydrogen is a clean energy carrier with a gravimetric energy density of about 120\,MJ/kg, but storing it compactly and safely is difficult. Compression to 700\,bar or liquefaction at 20\,K is costly, which has made physisorption in porous solids an active research direction. Metal-organic frameworks (MOFs), crystalline networks of metal nodes and organic linkers, offer very high surface areas and tunable pores and are leading candidates for cryogenic storage at 77\,K. A practical storage material must, however, be good on two measures that pull in opposite directions: gravimetric uptake (UG, wt.\%) favours light, highly porous frameworks, while volumetric uptake (UV, g/L) favours denser ones.
+
+Grand Canonical Monte Carlo (GCMC) simulation predicts uptake reliably but is expensive, and its cost differs strongly between frameworks. Bayesian optimisation (BO) and active learning reduce the number of simulations by choosing the next candidate with an acquisition function such as probability of improvement (PI), expected improvement (EI) or the upper confidence bound (UCB). These rules are hand-designed, encode one fixed exploration--exploitation trade-off and are usually blind to the remaining budget and the cost of each candidate. Reinforcement learning (RL) offers a way to learn a search behaviour from many simulated campaigns instead.
+
+This paper studies when RL actually helps. Our contributions are:
+\begin{itemize}
+\item A leakage-free benchmark for dual-target hydrogen-storage MOF discovery under a real CPU-time budget, with hidden labels, disjoint MOF splits and paired statistical testing.
+\item A negative result: a Rainbow-style DQN that switches between acquisition strategies does not beat Joint-PI, and a label-aware oracle shows that no strategy switcher can.
+\item RL-Acq, a PPO-trained acquisition function initialised to Joint-PI, which obtains the best mean recall and discovery rate of all tested methods.
+\end{itemize}
+
+\section{Related Work}
+Machine-learning screening of MOFs for hydrogen storage showed that a few geometric descriptors such as void fraction, pore volume and surface area explain most of the variation in capacity \cite{ahmed2021}. Crystal graph networks \cite{xie2018} and pre-trained MOF transformers \cite{kang2023} improve accuracy but are used as offline regressors without an acquisition strategy. Bayesian optimisation has been applied to nanoporous materials \cite{deshwal2021}, multi-objective active learning has recovered Pareto-optimal materials with error bounds \cite{jablonka2021}, and BO with Gaussian processes has found high-capacity hydrogen MOFs after few evaluations \cite{ghude2023}. Cost-aware BO divides EI by predicted evaluation cost \cite{snoek2012}. All of these use fixed acquisition rules.
+
+In deep RL, DQN \cite{mnih2015} and its extensions, namely Double DQN \cite{vanhasselt2016}, dueling networks \cite{wang2016}, prioritised replay \cite{schaul2016}, noisy networks \cite{fortunato2018} and their combination in Rainbow \cite{hessel2018}, are standard value-based agents. PPO \cite{schulman2017} is a widely used policy-gradient method, and group-relative baselines that compare several rollouts from the same start were popularised by GRPO \cite{shao2024}. Learning the acquisition function itself was proposed in MetaBO \cite{volpp2020}, which trains a neural acquisition function with RL on related tasks and is the base paper of this work. We adapt this idea to a large discrete pool with two targets and real costs, and contrast it with the more common strategy-switching formulation.
+
+Two further lines of work are relevant. Multi-objective BO handles several targets with Pareto-based or scalarised acquisition functions; here we instead define a joint success event (both targets above threshold), which matches screening practice. Cost-aware BO usually assumes the cost is known or predictable; our data show runtime is only weakly predictable from structure. Finally, RL-based experiment selection is rarely compared against a diagnostic upper bound of its own action space; our oracle switcher provides such a bound.
+
+\section{Problem Formulation}
+The database contains 65,271 MOFs with nine geometric descriptors, metal information, simulated UG and UV at 100\,bar and 77\,K, and the recorded GCMC runtime (1.23\,s to 22,177\,s, median 6.9\,s, 212.8 CPU-hours in total). A MOF is \emph{elite} if UG $\geq 11.30$\,wt.\% and UV $\geq 48.77$\,g/L, the 90th percentiles of the database; 196 MOFs (0.30\%) qualify. Fig.~\ref{fig:ugv} shows how small the elite region is, and Fig.~\ref{fig:arch} gives the overall system architecture.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.92\columnwidth]{data_ug_uv.png}
+\caption{Volumetric versus gravimetric uptake of 65,271 MOFs. Elite MOFs (top 10\% in both) are shown in red.}
+\label{fig:ugv}
+\end{figure}
+
+An episode draws a pool of 10,000 MOFs, simulates 20 random MOFs, and then repeatedly selects a batch of $k=5$ unsimulated MOFs. An oracle reveals UG, UV and runtime only for selected MOFs; the runtime is charged to a budget $B$ (1,200\,s or 2,400\,s), and the reward of a round is the number of new elite MOFs. The objective is elite recall, the fraction of the pool's elite MOFs found before the budget is spent. MOFs are split once into disjoint training (50\%), validation (25\%) and test (25\%) worlds containing 111, 40 and 45 elite MOFs.
+
+Runtime is heavy-tailed (Fig.~\ref{fig:rt}) and only weakly related to the descriptors, whereas UG is almost determined by pore volume, density, gravimetric surface area and void fraction (Spearman 0.95--0.99) and UV mainly by volumetric surface area (0.75), as shown in Fig.~\ref{fig:corr}. Predicting each target is therefore easier than finding MOFs that are good on both, and cost is the hardest quantity to anticipate.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.85\columnwidth]{data_runtime.png}
+\caption{Distribution of GCMC simulation runtime over all MOFs ($\log_{10}$ seconds).}
+\label{fig:rt}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.72\columnwidth]{data_corr.png}
+\caption{Spearman correlation of structural descriptors with UG, UV and simulation runtime.}
+\label{fig:corr}
+\end{figure}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.85\textwidth]{arch_system.png}
+\caption{System architecture. Descriptors feed the surrogates; hidden labels are revealed by the oracle only for simulated MOFs; the RL-Acq policy ranks candidates and PPO updates it from elite hits.}
+\label{fig:arch}
+\end{figure*}
+
+After each round, ExtraTrees regressors \cite{geurts2006} with 40 trees are fitted to UG and UV, and a 20-tree model to log-runtime. The tree mean and spread give $\mu_j(x)$ and $\sigma_j(x)$, and with thresholds $\tau_j$
+\begin{equation}
+P_{\text{elite}}(x) = \Phi\!\left(\frac{\mu_{UG}-\tau_{UG}}{\sigma_{UG}}\right)\Phi\!\left(\frac{\mu_{UV}-\tau_{UV}}{\sigma_{UV}}\right),
+\end{equation}
+where $\Phi$ is the standard normal CDF. Standardised margins $z_j=(\mu_j-\tau_j)/s_j$ use the label spread $s_j$ of simulated MOFs, and $\hat c(x)$ is the predicted cost.
+
+\section{Methods}
+\subsection{Fixed Acquisition Baselines}
+Six strategies define both baselines and the DQN's actions: Joint-PI ($P_{\text{elite}}$), Joint-PI/cost ($P_{\text{elite}}/\hat c$), UG-weighted UCB $\min(z_{UG}+2s_{UG},\,0.5(z_{UV}+2s_{UV}))$, its UV-weighted mirror, Joint-UCB $\min(z_{UG}+2s_{UG},\,z_{UV}+2s_{UV})$, and uncertainty sampling. Random search and random strategy switching complete the baselines.
+
+\subsection{Strategy-Switching Rainbow DQN}
+The agent observes a 19-dimensional state (budget left, simulations and hits so far, recent hit rates, surrogate error, $P_{\text{elite}}$ and uncertainty statistics of the top candidates, predicted cost, best margin and the previous action) and picks one of the six strategies each round. It uses a LayerNorm body with dueling noisy heads, Double-DQN targets, 3-step returns ($\gamma=0.9$), prioritised replay ($\alpha=0.6$) and a cost-aware reward $r=\text{hits}-\rho\cdot\text{CPU}$, where $\rho$ is the current hit rate per CPU-second. It is trained for 200 episodes on the training world.
+
+\subsection{Diagnostic: The Ceiling of Strategy Switching}
+To test whether better training could make switching competitive, we built an oracle switcher that reads the hidden labels and, in every round, applies whichever strategy would find the most elite MOFs in that round. Fig.~\ref{fig:oracle} shows that on six validation seeds it reaches 33.0\% and 66.5\% recall at 20 and 40 minutes, below Joint-PI (36.5\% and 72.3\%). Greedy per-round switching collects quick hits but feeds the surrogate less informative data; the action space, not the learner, limits performance.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.92\columnwidth]{oracle_cap.png}
+\caption{Label-aware oracle strategy switcher versus fixed strategies (validation, 6 seeds). Even perfect per-round switching stays below Joint-PI.}
+\label{fig:oracle}
+\end{figure}
+
+\subsection{RL-Acq: A Learned Acquisition Function}
+RL-Acq scores individual candidates instead of strategies:
+\begin{equation}
+s(x) = \log P_{\text{elite}}(x) + f_\theta(\phi(x)),
+\end{equation}
+where $f_\theta$ is an MLP ($10\!\rightarrow\!64\!\rightarrow\!64\!\rightarrow\!1$, tanh) whose output layer is initialised to zero, so the untrained policy is exactly Joint-PI (Fig.~\ref{fig:policy}). The ten features $\phi(x)$ are listed in Table~\ref{tab:feat}. The score is computed in double precision; in single precision, ties among candidates with $P_{\text{elite}}\approx 1$ changed Joint-PI's ranking. For speed the policy scores a shortlist of about 600 candidates (top 400 by $P_{\text{elite}}$, top 100 by UG-UCB, top 100 by $P_{\text{elite}}/\hat c$, plus 50 random during training) that always contains Joint-PI's choices.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{arch_policy.png}
+\caption{RL-Acq policy network. A zero-initialised MLP adds a learned residual to $\log P(\text{elite})$, so the untrained policy equals Joint-PI.}
+\label{fig:policy}
+\end{figure}
+
+\begin{table}[t]
+\caption{Per-Candidate Features of RL-Acq}
+\label{tab:feat}
+\centering
+\begin{tabular}{lll}
+\toprule
+\# & Feature & Purpose \\
+\midrule
+1 & $\log P_{\text{elite}}/10$ & Joint-PI evidence \\
+2--3 & $\log p_{UG}/10$, $\log p_{UV}/10$ & Bottleneck target \\
+4--5 & $z_{UG}$, $z_{UV}$ & Margin to each threshold \\
+6--7 & $\sigma_{UG}/s_{UG}$, $\sigma_{UV}/s_{UV}$ & Exploration value \\
+8 & $\log\hat c(x)$ minus pool mean & Relative cost \\
+9 & Budget fraction left & Early vs.\ late behaviour \\
+10 & Hits so far / 20 & Search progress \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A batch is an ordered draw of five MOFs from the Plackett-Luce model \cite{plackett1975,luce1959},
+\begin{equation}
+\pi(x_1,\dots,x_5)=\prod_{i=1}^{5}\frac{e^{s(x_i)}}{\sum_{x\notin\{x_1,\dots,x_{i-1}\}} e^{s(x)}},
+\end{equation}
+sampled with the Gumbel-top-$k$ trick \cite{kool2019}; evaluation is greedy. Each PPO update runs $G=4$ episodes on the same training pool and initial MOFs. The return $R_t$ of a round is the number of elite MOFs found from that round on, and its baseline $b_t$ is the mean return of the four episodes at the same budget fraction. With normalised advantages $A_t=R_t-b_t$, the policy minimises the clipped PPO loss
+\begin{equation}
+L(\theta)=-\mathbb{E}_t\left[\min\left(r_t A_t,\ \text{clip}(r_t,1-\epsilon,1+\epsilon)A_t\right)\right],
+\end{equation}
+with $\epsilon=0.2$, four epochs per update, Adam (learning rate $10^{-3}$) and 120 updates (480 episodes) that alternate the two budgets. The group baseline removes most of the variance from easy or hard pools without a critic. Algorithm~\ref{alg:acq} summarises training.
+
+\begin{algorithm}[t]
+\caption{RL-Acq training}
+\label{alg:acq}
+\begin{algorithmic}[1]
+\FOR{$u=1$ to $120$}
+\STATE $B \leftarrow 1200$\,s if $u$ odd else $2400$\,s
+\STATE $P \leftarrow$ 10,000 random MOFs from the training world
+\FOR{$g=1$ to $4$}
+\STATE Reset environment on $P$ with the same 20 initial MOFs
+\WHILE{budget not exhausted}
+\STATE Shortlist candidates and compute features $\phi$
+\STATE Sample 5 MOFs by Gumbel-top-$k$ on $s(x)$
+\STATE Simulate them; store log-probability and hits
+\ENDWHILE
+\ENDFOR
+\STATE $A_t \leftarrow R_t - \text{mean}_g R(\text{frac}_t)$; normalise
+\STATE Run 4 epochs of clipped PPO on all rounds
+\ENDFOR
+\end{algorithmic}
+\end{algorithm}
+
+\section{Experimental Setup}
+All methods are evaluated on identical problem instances: for seed $s$ the pool is drawn with seed $5000+s$ and the initial MOFs with seed $7000+s$. Model selection used 4 validation seeds; reported results use 20 test seeds at both budgets. Metrics are recall, precision, elite MOFs per CPU-hour and number of simulations. RL-Acq is compared with each method by a paired two-sided Wilcoxon signed-rank test \cite{wilcoxon1945} with Holm correction \cite{holm1979} over nine comparisons per budget, and Cohen's $d_z$ is reported. The pipeline (Python, PyTorch, scikit-learn) runs in a single Kaggle CPU notebook; one greedy RL-Acq episode takes 2.9\,s (20\,min) and 6.4\,s (40\,min) on a desktop CPU. Table~\ref{tab:hp} lists the main hyper-parameters.
+
+\begin{table}[t]
+\caption{Main Hyper-Parameters}
+\label{tab:hp}
+\centering
+\begin{tabular}{ll}
+\toprule
+Component & Setting \\
+\midrule
+Episode & pool 10,000; batch 5; 20 initial MOFs \\
+Budgets & 1,200\,s and 2,400\,s CPU \\
+Surrogates & ExtraTrees: 40 trees (UG, UV), 20 (cost) \\
+RL-Acq & MLP 10-64-64-1, tanh; $120\times4$ episodes \\
+PPO & clip 0.2; 4 epochs; Adam $10^{-3}$; grad-norm 1 \\
+DQN & 200 episodes; $\gamma$ 0.9; 3-step; lr $3\times10^{-4}$ \\
+PER / target & $\alpha$ 0.6, $\beta$ 0.4$\rightarrow$1; target copy every 250 steps \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+We verified the protocol before the final run. The three worlds share no MOF; candidate sets never contain simulated MOFs; identical seeds reproduce identical episodes; and the last batch exceeds the budget by at most a few seconds (3.5\,s of 1,200\,s in a test), identically for all methods. The untrained RL-Acq policy selected exactly the same MOFs as Joint-PI in 5 of 6 test episodes once scores were computed in double precision; the remaining difference comes from tie-breaking among numerically equal scores.
+
+Table~\ref{tab:val} lists validation recall, used only for model selection. RL-Acq was clearly best at 20 minutes and close to the best at 40 minutes, so it was kept without further tuning. With four seeds the validation numbers are noisy: Joint-PI scored only 19.9\% at 20 minutes on validation but 40.7\% on test.
+
+\begin{table}[t]
+\caption{Validation Recall (\%), 4 Seeds (Model Selection)}
+\label{tab:val}
+\centering
+\begin{tabular}{lcc}
+\toprule
+Method & 20 min & 40 min \\
+\midrule
+\textbf{RL-Acq (proposed)} & \textbf{51.2} & 70.9 \\
+Joint-PI/cost & 44.2 & \textbf{72.9} \\
+Joint-PI & 19.9 & 72.7 \\
+Rainbow-DQN switcher & 23.4 & 70.5 \\
+UCB, UG-weighted & 20.1 & 45.8 \\
+Joint-UCB & 20.2 & 33.8 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Results}
+\subsection{Main Results}
+Table~\ref{tab:main} lists the results. RL-Acq has the highest mean recall at both budgets and the highest discovery rate. Random and uncertainty sampling find almost nothing, confirming that the task is a needle-in-a-haystack search. UV-weighted UCB is much weaker than its UG-weighted counterpart because many MOFs pass the UV threshold but fail UG. Joint-PI/cost has the largest variance (std 24.8 at 40 minutes): runtime is only weakly predictable from the descriptors (largest Spearman correlation 0.37), so dividing by predicted cost sometimes skips expensive elite MOFs. RL-Acq also performs more simulations than Joint-PI within the same budget (144.6 vs.\ 128.6 at 20 minutes) at similar precision (8.9\% vs.\ 9.0\%), suggesting that it learned to prefer cheaper likely-elite candidates. Fig.~\ref{fig:bars} shows the same results as bars.
+
+\begin{table}[t]
+\caption{Elite Recall on Held-Out Test MOFs (20 Seeds)}
+\label{tab:main}
+\centering
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lccc}
+\toprule
+Method & Recall 20 min & Recall 40 min & Elite/CPU-h \\
+\midrule
+\textbf{RL-Acq (proposed)} & \textbf{45.5 $\pm$ 13.9} & \textbf{77.5 $\pm$ 12.1} & \textbf{38.3} \\
+UCB, UG-weighted & 41.4 $\pm$ 9.8 & 72.6 $\pm$ 10.2 & 35.0 \\
+Joint-PI & 40.7 $\pm$ 11.5 & 72.4 $\pm$ 12.8 & 34.7 \\
+Joint-PI/cost & 36.8 $\pm$ 14.5 & 67.2 $\pm$ 24.8 & 29.2 \\
+Rainbow-DQN switcher & 35.5 $\pm$ 16.5 & 65.7 $\pm$ 11.7 & 29.9 \\
+Random switching & 33.2 $\pm$ 9.9 & 59.0 $\pm$ 14.8 & 26.9 \\
+Joint-UCB & 29.2 $\pm$ 9.4 & 63.9 $\pm$ 11.4 & 24.2 \\
+UCB, UV-weighted & 21.0 $\pm$ 12.3 & 49.9 $\pm$ 11.8 & 17.4 \\
+Uncertainty sampling & 2.4 $\pm$ 3.5 & 3.8 $\pm$ 3.7 & 2.1 \\
+Random & 2.1 $\pm$ 2.8 & 3.6 $\pm$ 3.6 & 1.7 \\
+\bottomrule
+\multicolumn{4}{l}{\footnotesize Elite/CPU-h at the 20-minute budget.}
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig3_recall_bars.png}
+\caption{Mean elite recall and standard deviation over 20 test seeds for each method and budget.}
+\label{fig:bars}
+\end{figure}
+
+\subsection{Statistical Significance}
+Table~\ref{tab:sig} shows that RL-Acq is significantly better ($p_{\text{holm}}<0.05$) than five methods at 20 minutes and six at 40 minutes, including the Rainbow-DQN switcher at 40 minutes ($d_z=0.84$). Against Joint-PI and UG-weighted UCB the mean gain is 4--5 points and RL-Acq wins more seeds than it loses (e.g., 15 wins and 5 losses against UG-weighted UCB at 40 minutes), but the differences are not significant after correction. Per-seed recall varies widely (for Joint-PI at 40 minutes from 40.0\% to 89.7\%) because the 20 random initial MOFs strongly affect a run, which makes small mean gains hard to confirm with 20 seeds.
+
+\begin{table}[t]
+\caption{RL-Acq Versus Each Method (Paired Wilcoxon, Holm)}
+\label{tab:sig}
+\centering
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lcccc}
+\toprule
+Compared with & Gain 20 & $p_{\text{holm}}$ & Gain 40 & $p_{\text{holm}}$ \\
+\midrule
+Random & +43.3 & 0.001 & +73.9 & $<$0.001 \\
+Uncertainty sampling & +43.0 & 0.001 & +73.7 & $<$0.001 \\
+UCB, UV-weighted & +24.5 & 0.001 & +27.6 & 0.001 \\
+Joint-UCB & +16.3 & 0.010 & +13.6 & 0.008 \\
+Random switching & +12.3 & 0.027 & +18.5 & 0.005 \\
+Rainbow-DQN switcher & +9.9 & 0.274 & +11.8 & 0.015 \\
+Joint-PI/cost & +8.7 & 0.274 & +10.3 & 0.215 \\
+UCB, UG-weighted & +4.1 & 0.395 & +4.9 & 0.186 \\
+Joint-PI & +4.8 & 0.395 & +5.1 & 0.186 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Discovery Curves and Training}
+Fig.~\ref{fig:curves} shows that Joint-PI/cost leads in the first minutes, because it simulates cheap MOFs first, while RL-Acq overtakes all methods after about 12 minutes of the 20-minute budget and 15 minutes of the 40-minute budget and finishes highest. During training (Fig.~\ref{fig:train}), the moving-average recall on training pools rises from about 40\% to 55\% (20 minutes) and from about 62\% to 80\% (40 minutes), with large pool-to-pool fluctuations and non-monotone phases.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.85\textwidth]{fig1_discovery_curves.png}
+\caption{Elite MOFs found versus CPU time spent (mean, 95\% CI, held-out test MOFs) for 20- and 40-minute budgets. RL-Acq is the thick grey line.}
+\label{fig:curves}
+\end{figure*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{ppo_training.png}
+\caption{RL-Acq recall on training-world pools during PPO training (5-update moving average).}
+\label{fig:train}
+\end{figure}
+
+\subsection{Behaviour of the Strategy Switcher}
+The DQN switcher (Fig.~\ref{fig:usage}) chooses UG-weighted UCB in 44\% (20\,min) and 39\% (40\,min) of rounds, followed by Joint-PI/cost, Joint-PI and uncertainty sampling, and almost never Joint-UCB. Its earlier ablations confirm the ceiling: a plain DQN reached 36.3\% / 69.4\% and a variant with counterfactual replay 35.1\% / 62.9\% (Table~\ref{tab:rl}), so the Rainbow components did not help. Moving the decision from strategies to candidates added about 10--12 points over all switching variants.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig4_strategy_usage.png}
+\caption{Share of rounds in which the Rainbow-DQN switcher chose each strategy on test MOFs.}
+\label{fig:usage}
+\end{figure}
+
+\begin{table}[t]
+\caption{RL Designs on Test MOFs, Recall (\%)}
+\label{tab:rl}
+\centering
+\begin{tabular}{lcc}
+\toprule
+Method & 20 min & 40 min \\
+\midrule
+\textbf{RL-Acq (proposed)} & \textbf{45.5} & \textbf{77.5} \\
+Joint-PI (reference) & 40.7 & 72.4 \\
+Vanilla DQN switcher & 36.3 & 69.4 \\
+Rainbow-DQN switcher & 35.5 & 65.7 \\
+Rainbow-DQN + counterfactual replay & 35.1 & 62.9 \\
+Random switching & 33.2 & 59.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{What RL-Acq Optimises}
+RL-Acq finds the most elite MOFs (12.8 and 21.8 per pool versus 11.6 and 20.4 for Joint-PI) but a lower single best UG (16.1 vs.\ 20.2\,wt.\% at 40 minutes; Table~\ref{tab:qual}). It optimises exactly its reward, many MOFs passing both thresholds, not the most extreme value of one target. Uncertainty sampling shows the opposite pattern: high best UG (22.3\,wt.\%) but almost no elite MOFs, because extreme-UG frameworks usually have low UV.
+
+\begin{table}[t]
+\caption{Quality of MOFs Found (Test, 40 min, Mean of 20 Seeds)}
+\label{tab:qual}
+\centering
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{lcccc}
+\toprule
+Method & Elite & Best UG & Best UV & CPU (min) \\
+\midrule
+\textbf{RL-Acq (proposed)} & \textbf{21.75} & 16.14 & 52.48 & 44.8 \\
+Joint-PI & 20.35 & 20.20 & 51.95 & 42.6 \\
+UCB, UG-weighted & 20.45 & 19.06 & 52.74 & 44.9 \\
+Uncertainty sampling & 1.10 & 22.26 & 51.58 & 44.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Discussion and Limitations}
+The results suggest a simple design principle: RL should be allowed to re-rank candidates rather than to choose among fixed rules, and the learned rule should start from the best hand-designed one. The zero-initialised residual makes training safe, since the untrained policy is already a strong baseline, and PPO with a group-relative baseline was sufficient without a value network.
+
+The study has limitations. The oracle replays precomputed GCMC results, so the policy has not yet steered live simulations. Only one database, one condition and one elite definition were studied, and the surrogate uses geometric descriptors only. Each RL agent was trained with a single seed, and the margin over the two strongest baselines is not statistically significant with 20 test seeds.
+
+\section{Conclusion}
+We studied cost-aware discovery of hydrogen-storage MOFs that are elite on both gravimetric and volumetric uptake. A Rainbow-style DQN that switches between acquisition strategies did not beat Joint-PI, and an oracle experiment showed that no strategy switcher can. A learned acquisition function, RL-Acq, initialised to Joint-PI and trained with PPO, achieved the best mean recall (45.5\% and 77.5\%) and discovery rate of ten methods and significantly outperformed most baselines, while matching or exceeding Joint-PI and UCB. Future work will use more seeds and training runs, graph-based surrogates, multi-objective rewards and live GCMC coupling.
+
+\begin{thebibliography}{00}
+\bibitem{ahmed2021} A. Ahmed and D. J. Siegel, ``Predicting hydrogen storage in MOFs via machine learning,'' \textit{Patterns}, vol. 2, no. 7, p. 100291, 2021.
+\bibitem{xie2018} T. Xie and J. C. Grossman, ``Crystal graph convolutional neural networks for an accurate and interpretable prediction of material properties,'' \textit{Phys. Rev. Lett.}, vol. 120, p. 145301, 2018.
+\bibitem{kang2023} Y. Kang, H. Park, B. Smit, and J. Kim, ``A multi-modal pre-training transformer for universal transfer learning in metal-organic frameworks,'' \textit{Nat. Mach. Intell.}, vol. 5, pp. 309--318, 2023.
+\bibitem{deshwal2021} A. Deshwal, C. M. Simon, and J. R. Doppa, ``Bayesian optimization of nanoporous materials,'' \textit{Mol. Syst. Des. Eng.}, vol. 6, pp. 1066--1086, 2021.
+\bibitem{jablonka2021} K. M. Jablonka, G. M. Jothiappan, S. Wang, B. Smit, and B. Yoo, ``Bias free multiobjective active learning for materials design and discovery,'' \textit{Nat. Commun.}, vol. 12, p. 2312, 2021.
+\bibitem{ghude2023} S. Ghude and C. Chowdhury, ``Exploring hydrogen storage capacity in metal-organic frameworks: A Bayesian optimization approach,'' \textit{Chem. Eur. J.}, 2023.
+\bibitem{snoek2012} J. Snoek, H. Larochelle, and R. P. Adams, ``Practical Bayesian optimization of machine learning algorithms,'' in \textit{Proc. NeurIPS}, 2012.
+\bibitem{mnih2015} V. Mnih \textit{et al.}, ``Human-level control through deep reinforcement learning,'' \textit{Nature}, vol. 518, pp. 529--533, 2015.
+\bibitem{vanhasselt2016} H. van Hasselt, A. Guez, and D. Silver, ``Deep reinforcement learning with double Q-learning,'' in \textit{Proc. AAAI}, 2016.
+\bibitem{wang2016} Z. Wang \textit{et al.}, ``Dueling network architectures for deep reinforcement learning,'' in \textit{Proc. ICML}, 2016.
+\bibitem{schaul2016} T. Schaul, J. Quan, I. Antonoglou, and D. Silver, ``Prioritized experience replay,'' in \textit{Proc. ICLR}, 2016.
+\bibitem{fortunato2018} M. Fortunato \textit{et al.}, ``Noisy networks for exploration,'' in \textit{Proc. ICLR}, 2018.
+\bibitem{hessel2018} M. Hessel \textit{et al.}, ``Rainbow: Combining improvements in deep reinforcement learning,'' in \textit{Proc. AAAI}, 2018.
+\bibitem{schulman2017} J. Schulman, F. Wolski, P. Dhariwal, A. Radford, and O. Klimov, ``Proximal policy optimization algorithms,'' arXiv:1707.06347, 2017.
+\bibitem{shao2024} Z. Shao \textit{et al.}, ``DeepSeekMath: Pushing the limits of mathematical reasoning in open language models,'' arXiv:2402.03300, 2024.
+\bibitem{volpp2020} M. Volpp, L. P. Fr\"ohlich, K. Fischer, A. Doerr, S. Falkner, F. Hutter, and C. Daniel, ``Meta-learning acquisition functions for transfer learning in Bayesian optimization,'' in \textit{Proc. ICLR}, 2020.
+\bibitem{geurts2006} P. Geurts, D. Ernst, and L. Wehenkel, ``Extremely randomized trees,'' \textit{Mach. Learn.}, vol. 63, pp. 3--42, 2006.
+\bibitem{plackett1975} R. L. Plackett, ``The analysis of permutations,'' \textit{J. R. Stat. Soc. C}, vol. 24, no. 2, pp. 193--202, 1975.
+\bibitem{luce1959} R. D. Luce, \textit{Individual Choice Behavior: A Theoretical Analysis}. New York: Wiley, 1959.
+\bibitem{kool2019} W. Kool, H. van Hoof, and M. Welling, ``Stochastic beams and where to find them: The Gumbel-top-k trick for sampling sequences without replacement,'' in \textit{Proc. ICML}, 2019.
+\bibitem{wilcoxon1945} F. Wilcoxon, ``Individual comparisons by ranking methods,'' \textit{Biometrics Bull.}, vol. 1, no. 6, pp. 80--83, 1945.
+\bibitem{holm1979} S. Holm, ``A simple sequentially rejective multiple test procedure,'' \textit{Scand. J. Stat.}, vol. 6, no. 2, pp. 65--70, 1979.
+\end{thebibliography}
+
+\end{document}

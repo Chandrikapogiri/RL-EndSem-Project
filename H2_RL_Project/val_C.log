@@ -1,0 +1,3 @@
+train min 722.9390243848164
+no_cer 1200.0 {'agent': np.float64(42.3), 'Joint-PI': np.float64(42.0), 'Joint-PI/cost': np.float64(43.5), 'UCB-UG-weighted': np.float64(24.1)}
+no_cer 2400.0 {'agent': np.float64(58.3), 'Joint-PI': np.float64(77.2), 'Joint-PI/cost': np.float64(71.3), 'UCB-UG-weighted': np.float64(54.3)}
